@@ -21,7 +21,10 @@
     "AsianHedge.lowest_one",
     "AsianHedge.Mart",
     "AsianHedge.highest_price",
-    "AsianHedge.lowest_price"
+    "AsianHedge.lowest_price",
+    "AsianTwoDates.expect",
+    "AsianTwoDates.IsMartingaleLaw",
+    "AsianTwoDates.stebegg_conjecture"
   ],
   "pp_to_stdout": true
 }

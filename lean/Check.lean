@@ -1,6 +1,7 @@
 import AsianHedge
 import LowestPrice
 import Models
+import TwoDates
 
 -- hedging, highest price (Theorem 2)
 #print axioms AsianHedge.asian_iff_simple
@@ -15,3 +16,6 @@ import Models
 #print axioms AsianHedge.highest_price
 #print axioms AsianHedge.highest_price_general
 #print axioms AsianHedge.lowest_price
+-- two quoted maturities, general laws (Corollary 1, Stebegg's Conjecture 5.4)
+#print axioms AsianTwoDates.stebegg_conjecture
+#print axioms AsianTwoDates.exists_martingaleLaw

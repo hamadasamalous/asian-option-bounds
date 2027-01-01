@@ -1,5 +1,5 @@
 name = "AsianHedge"
-defaultTargets = ["AsianHedge", "LowestPrice", "Models"]
+defaultTargets = ["AsianHedge", "LowestPrice", "Models", "TwoDates"]
 
 [[require]]
 name = "mathlib"
@@ -14,3 +14,6 @@ name = "LowestPrice"
 
 [[lean_lib]]
 name = "Models"
+
+[[lean_lib]]
+name = "TwoDates"

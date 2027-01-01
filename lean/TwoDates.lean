@@ -1,0 +1,834 @@
+import Mathlib
+
+/-!
+# Stebegg's conjecture on Asian options with two quoted maturities, for general laws
+
+`stebegg_conjecture` is Conjecture 5.4 of F. Stebegg, *Model-independent pricing of Asian options via
+optimal martingale transport*, arXiv:1412.1429 (2014), as it is stated in the entry MF-OP-055 of the
+problem catalogue of MathFinLib.  It is Corollary 1 of the paper.
+
+Let `X` be a martingale on `[0, T]` and `0 < t₁ < T`.  Let `φ` be convex, and let `π` maximise the mean of
+`φ (t₁ y + (T - t₁) z)` over the laws of one-step martingales `(y, z)` whose prices have the laws of `X t₁`
+and `X T`.  Then the mean of `φ (t₁ X t + (T - t₁) X T)` is at most this maximum, for every `t` in `[0, t₁]`.
+
+Nothing is assumed about the laws: they may be continuous and unbounded, and the means may be `+∞`.
+
+`exists_martingaleLaw` says more: for a given martingale and given dates one law `π` serves all convex
+payoffs at once, and no maximiser is needed.
+
+## The proof
+
+It is the proof of the paper (Lemmas 1 and 2, one later date), carried out for general laws, so that
+no approximation by prices with finitely many values is needed.  Let `X, Y, Z` be the prices at the
+dates `t ≤ t₁ ≤ T`.
+
+* `copies`: take a second copy `(Y', Z')` of the later prices that is independent of `(Y, Z)` given `X`.
+  By Jensen's inequality `a X + b Z` is at most as expensive as `a Y' + b Z` (`three_prices`).
+* `exists_coin`: say `Y < Y'`.  Where `Z < Z'`, a coin decides whether the two later prices stay where
+  they are or change places; elsewhere they change places.  The coin is chosen such that afterwards both
+  copies are martingales again.
+* `exchange`: the high price at the second date now meets the high final price, so by convexity no convex
+  payoff loses (`convex_cross`).  The laws of `Y` and `Z` have not changed.
+
+## What to read first
+
+The definitions `expect` and `IsMartingaleLaw`, then the statement of `stebegg_conjecture`.
+Everything else is proof.
+-/
+
+open MeasureTheory ProbabilityTheory Set
+open scoped ENNReal
+
+namespace AsianTwoDates
+
+/-! ### Definitions -/
+
+/-- The expectation of `f` as a number in `[-∞, ∞]`: the integral of the positive part minus the
+integral of the negative part. -/
+noncomputable def expect {Ω : Type*} [MeasurableSpace Ω] (P : Measure Ω) (f : Ω → ℝ) : EReal :=
+  ((∫⁻ ω, ENNReal.ofReal (f ω) ∂P : ℝ≥0∞) : EReal) - ((∫⁻ ω, ENNReal.ofReal (-f ω) ∂P : ℝ≥0∞) : EReal)
+
+/-- `π` is the joint law of the two prices of a one-step martingale: the first price has the law `μ`, the
+second the law `ν`, and the conditional mean of the second price given the first is the first price. -/
+structure IsMartingaleLaw (μ ν : Measure ℝ) (π : Measure (ℝ × ℝ)) : Prop where
+  fst : π.map Prod.fst = μ
+  snd : π.map Prod.snd = ν
+  condExp : π[Prod.snd | MeasurableSpace.comap Prod.fst inferInstance] =ᵐ[π] Prod.fst
+
+/-! ### Means that may be infinite -/
+
+section Expect
+
+variable {Ω : Type*} [MeasurableSpace Ω] {P : Measure Ω}
+
+/-- For an integrable function `expect` is the usual integral. -/
+theorem expect_eq_integral {f : Ω → ℝ} (hf : Integrable f P) :
+    expect P f = ((∫ ω, f ω ∂P : ℝ) : EReal) := by
+  have h1 : ∫⁻ y, ENNReal.ofReal (f y) ∂P ≠ ∞ := hf.lintegral_lt_top.ne
+  have h2 : ∫⁻ y, ENNReal.ofReal (-f y) ∂P ≠ ∞ := hf.neg.lintegral_lt_top.ne
+  rw [expect, integral_eq_lintegral_pos_part_sub_lintegral_neg_part hf, EReal.coe_sub,
+    EReal.coe_ennreal_toReal h1, EReal.coe_ennreal_toReal h2]
+
+/-- A nonnegative function plus an integrable one. -/
+theorem expect_add {g h : Ω → ℝ} (hg : AEMeasurable g P) (hg0 : ∀ ω, 0 ≤ g ω) (hh : Integrable h P) :
+    expect P (fun ω ↦ g ω + h ω) =
+      ((∫⁻ ω, ENNReal.ofReal (g ω) ∂P : ℝ≥0∞) : EReal) + ((∫ ω, h ω ∂P : ℝ) : EReal) := by
+  have hn : ∫⁻ ω, ENNReal.ofReal (-h ω) ∂P ≠ ∞ := hh.neg.lintegral_lt_top.ne
+  by_cases hi : ∫⁻ ω, ENNReal.ofReal (g ω) ∂P = ∞
+  · have h1 : ∫⁻ ω, ENNReal.ofReal (g ω + h ω) ∂P = ∞ := by
+      by_contra hne
+      refine absurd ?_ (ENNReal.add_ne_top.2 ⟨hne, hn⟩)
+      have hm : AEMeasurable (fun ω ↦ ENNReal.ofReal (-h ω)) P := hh.1.aemeasurable.neg.ennreal_ofReal
+      rw [← top_le_iff, ← hi, ← lintegral_add_right' _ hm]
+      refine lintegral_mono fun ω ↦ ?_
+      calc ENNReal.ofReal (g ω) = ENNReal.ofReal ((g ω + h ω) + -h ω) := by ring_nf
+        _ ≤ _ := ENNReal.ofReal_add_le
+    have h2 : ∫⁻ ω, ENNReal.ofReal (-(g ω + h ω)) ∂P ≠ ∞ := by
+      refine ((lintegral_mono fun ω ↦ ?_).trans_lt hn.lt_top).ne
+      exact ENNReal.ofReal_le_ofReal (by linarith [hg0 ω])
+    rw [expect, h1, hi, EReal.coe_ennreal_top]
+    lift ∫⁻ ω, ENNReal.ofReal (-(g ω + h ω)) ∂P to NNReal using h2 with c
+    rw [EReal.top_add_coe]
+    exact EReal.top_sub_coe c
+  · have hgi : Integrable g P := by
+      refine ⟨hg.aestronglyMeasurable, ?_⟩
+      rw [hasFiniteIntegral_iff_ofReal (Filter.Eventually.of_forall hg0)]
+      exact lt_top_iff_ne_top.2 hi
+    have := expect_eq_integral (hgi.add hh)
+    simp only [Pi.add_apply] at this
+    rw [show (fun ω ↦ g ω + h ω) = g + h from rfl, this, integral_add hgi hh, EReal.coe_add,
+      ← ofReal_integral_eq_lintegral_ofReal hgi (Filter.Eventually.of_forall hg0),
+      EReal.coe_ennreal_ofReal, max_eq_left (integral_nonneg hg0)]
+
+end Expect
+
+/-- Increments of a convex function over intervals of the same length increase. -/
+theorem convex_cross {φ : ℝ → ℝ} (hφ : ConvexOn ℝ univ φ) {u u' v v' : ℝ} (hu : u ≤ u') (hv : v ≤ v') :
+    φ (u' + v) + φ (u + v') ≤ φ (u + v) + φ (u' + v') := by
+  rcases hu.eq_or_lt with rfl | hu
+  · linarith
+  have hd : 0 < (u' - u) + (v' - v) := by linarith
+  have ha : 0 ≤ (v' - v) / ((u' - u) + (v' - v)) := div_nonneg (sub_nonneg.2 hv) hd.le
+  have hb : 0 ≤ (u' - u) / ((u' - u) + (v' - v)) := div_nonneg (sub_nonneg.2 hu.le) hd.le
+  have hab : (v' - v) / ((u' - u) + (v' - v)) + (u' - u) / ((u' - u) + (v' - v)) = 1 := by
+    field_simp; ring
+  have h1 := hφ.2 (mem_univ (u + v)) (mem_univ (u' + v')) ha hb hab
+  have h2 := hφ.2 (mem_univ (u + v)) (mem_univ (u' + v')) hb ha (by rw [add_comm]; exact hab)
+  simp only [smul_eq_mul] at h1 h2
+  have e1 : (v' - v) / ((u' - u) + (v' - v)) * (u + v) + (u' - u) / ((u' - u) + (v' - v)) * (u' + v') =
+      u' + v := by field_simp; ring
+  have e2 : (u' - u) / ((u' - u) + (v' - v)) * (u + v) + (v' - v) / ((u' - u) + (v' - v)) * (u' + v') =
+      u + v' := by field_simp; ring
+  rw [e1] at h1
+  rw [e2] at h2
+  have h3 : ∀ A : ℝ, (v' - v) / ((u' - u) + (v' - v)) * A + (u' - u) / ((u' - u) + (v' - v)) * A = A :=
+    fun A ↦ by rw [← add_mul, hab, one_mul]
+  linarith [h3 (φ (u + v)), h3 (φ (u' + v'))]
+
+/-! ### The exchange
+
+Here `N` is the joint law of `((y, z), (y', z'))`: two copies of the prices at two dates. -/
+
+section Exchange
+
+variable {N : Measure ((ℝ × ℝ) × (ℝ × ℝ))}
+
+/-- Changing the places of the two copies in an integral. -/
+theorem swap_setIntegral (hsw : N.map Prod.swap = N) (F : (ℝ × ℝ) × (ℝ × ℝ) → ℝ) (B : Set (ℝ × ℝ)) :
+    ∫ ω in (fun ω ↦ (ω.1.1, ω.2.1)) ⁻¹' B, F ω ∂N =
+      ∫ ω in (fun ω ↦ (ω.1.1, ω.2.1)) ⁻¹' (Prod.swap ⁻¹' B), F ω.swap ∂N := by
+  have h : MeasurePreserving (Prod.swap : (ℝ × ℝ) × (ℝ × ℝ) → _) N N := ⟨measurable_swap, hsw⟩
+  exact (h.setIntegral_preimage_emb MeasurableEquiv.prodComm.measurableEmbedding F _).symm
+
+theorem swap_lintegral (hsw : N.map Prod.swap = N) (F : (ℝ × ℝ) × (ℝ × ℝ) → ℝ≥0∞) :
+    ∫⁻ ω, F ω ∂N = ∫⁻ ω, F ω.swap ∂N := by
+  have h : MeasurePreserving (Prod.swap : (ℝ × ℝ) × (ℝ × ℝ) → _) N N := ⟨measurable_swap, hsw⟩
+  exact (h.lintegral_comp_emb MeasurableEquiv.prodComm.measurableEmbedding F).symm
+
+theorem swap_integrable (hsw : N.map Prod.swap = N) {F : (ℝ × ℝ) × (ℝ × ℝ) → ℝ} (hF : Integrable F N) :
+    Integrable (fun ω ↦ F ω.swap) N := by
+  have h : MeasurePreserving (Prod.swap : (ℝ × ℝ) × (ℝ × ℝ) → _) N N := ⟨measurable_swap, hsw⟩
+  exact (h.integrable_comp_emb MeasurableEquiv.prodComm.measurableEmbedding).2 hF
+
+/-- What holds for the first copy holds for the second. -/
+theorem swap_mean (hsw : N.map Prod.swap = N)
+    (hm : ∀ B : Set (ℝ × ℝ), MeasurableSet B →
+      ∫ ω in (fun ω ↦ (ω.1.1, ω.2.1)) ⁻¹' B, ω.1.2 ∂N = ∫ ω in (fun ω ↦ (ω.1.1, ω.2.1)) ⁻¹' B, ω.1.1 ∂N)
+    (B : Set (ℝ × ℝ)) (hB : MeasurableSet B) :
+    ∫ ω in (fun ω ↦ (ω.1.1, ω.2.1)) ⁻¹' B, ω.2.2 ∂N = ∫ ω in (fun ω ↦ (ω.1.1, ω.2.1)) ⁻¹' B, ω.2.1 ∂N := by
+  rw [swap_setIntegral hsw (fun ω ↦ ω.2.2) B, swap_setIntegral hsw (fun ω ↦ ω.2.1) B]
+  exact hm _ (measurable_swap hB)
+
+/-- The information in the two earlier prices. -/
+abbrev early : MeasurableSpace ((ℝ × ℝ) × (ℝ × ℝ)) :=
+  MeasurableSpace.comap (fun ω ↦ (ω.1.1, ω.2.1)) inferInstance
+
+/-- **The coin.**  `c ω` is the probability with which the two later prices stay where they are.  It does
+not depend on the order of the copies, it is positive only where the prices are ordered in the same way at
+both dates (or the earlier prices agree), and on average the exchange makes up exactly for the difference of
+the earlier prices. -/
+theorem exists_coin [IsProbabilityMeasure N] (hsw : N.map Prod.swap = N)
+    (hy : Integrable (fun ω : (ℝ × ℝ) × (ℝ × ℝ) ↦ ω.1.1) N)
+    (hz : Integrable (fun ω : (ℝ × ℝ) × (ℝ × ℝ) ↦ ω.1.2) N)
+    (hm : ∀ B : Set (ℝ × ℝ), MeasurableSet B →
+      ∫ ω in (fun ω ↦ (ω.1.1, ω.2.1)) ⁻¹' B, ω.1.2 ∂N = ∫ ω in (fun ω ↦ (ω.1.1, ω.2.1)) ⁻¹' B, ω.1.1 ∂N) :
+    ∃ c : (ℝ × ℝ) × (ℝ × ℝ) → ℝ, Measurable c ∧ (∀ ω, 0 ≤ c ω) ∧ (∀ ω, c ω ≤ 1) ∧
+      (∀ ω, c ω.swap = c ω) ∧
+      (∀ ω, c ω ≠ 0 → (ω.1.1 ≤ ω.2.1 ∧ ω.1.2 ≤ ω.2.2) ∨ (ω.2.1 ≤ ω.1.1 ∧ ω.2.2 ≤ ω.1.2) ∨ ω.1.1 = ω.2.1) ∧
+      ∀ B : Set (ℝ × ℝ), MeasurableSet B →
+        ∫ ω in (fun ω ↦ (ω.1.1, ω.2.1)) ⁻¹' B, c ω * (ω.2.2 - ω.1.2) ∂N =
+          ∫ ω in (fun ω ↦ (ω.1.1, ω.2.1)) ⁻¹' B, (ω.2.1 - ω.1.1) ∂N := by
+  classical
+  set G : (ℝ × ℝ) × (ℝ × ℝ) → ℝ × ℝ := fun ω ↦ (ω.1.1, ω.2.1) with hG
+  have hGm : Measurable G := by fun_prop
+  have hmle : early ≤ (inferInstance : MeasurableSpace ((ℝ × ℝ) × (ℝ × ℝ))) := hGm.comap_le
+  have hy' : Integrable (fun ω : (ℝ × ℝ) × (ℝ × ℝ) ↦ ω.2.1) N := swap_integrable hsw hy
+  have hz' : Integrable (fun ω : (ℝ × ℝ) × (ℝ × ℝ) ↦ ω.2.2) N := swap_integrable hsw hz
+  have hm' : ∀ B : Set (ℝ × ℝ), MeasurableSet B →
+      ∫ ω in G ⁻¹' B, ω.2.2 ∂N = ∫ ω in G ⁻¹' B, ω.2.1 ∂N := swap_mean hsw hm
+  have hzz : Integrable (fun ω : (ℝ × ℝ) × (ℝ × ℝ) ↦ ω.2.2 - ω.1.2) N := hz'.sub hz
+  have hyy : Integrable (fun ω : (ℝ × ℝ) × (ℝ × ℝ) ↦ ω.2.1 - ω.1.1) N := hy'.sub hy
+  set pos : (ℝ × ℝ) × (ℝ × ℝ) → ℝ := fun ω ↦ max (ω.2.2 - ω.1.2) 0 with hpos
+  have hposi : Integrable pos N := hzz.pos_part
+  set e : (ℝ × ℝ) × (ℝ × ℝ) → ℝ := N[pos | early] with he
+  have hdm : Measurable[early] fun ω : (ℝ × ℝ) × (ℝ × ℝ) ↦ ω.2.1 - ω.1.1 :=
+    (measurable_snd.sub measurable_fst).comp (comap_measurable G)
+  have hdiff : (fun ω : (ℝ × ℝ) × (ℝ × ℝ) ↦ ω.2.1 - ω.1.1) =ᵐ[N] N[fun ω ↦ ω.2.2 - ω.1.2 | early] := by
+    refine ae_eq_condExp_of_forall_setIntegral_eq hmle hzz (fun _ _ _ ↦ hyy.integrableOn) ?_
+      hdm.stronglyMeasurable.aestronglyMeasurable
+    rintro _ ⟨B, hB, rfl⟩ -
+    rw [integral_sub hy'.integrableOn hy.integrableOn, integral_sub hz'.integrableOn hz.integrableOn,
+      hm B hB, hm' B hB]
+  have hle : ∀ᵐ ω ∂N, ω.2.1 - ω.1.1 ≤ e ω := by
+    filter_upwards [hdiff, condExp_mono (m := early) hzz hposi (.of_forall fun ω ↦ le_max_left _ _)]
+      with ω h1 h2
+    exact h1.le.trans h2
+  have hem : StronglyMeasurable[early] e := stronglyMeasurable_condExp
+  set θ : (ℝ × ℝ) × (ℝ × ℝ) → ℝ := fun ω ↦ max 0 (min 1 ((ω.2.1 - ω.1.1) / e ω)) with hθ
+  have hθ0 : ∀ ω, 0 ≤ θ ω := fun ω ↦ le_max_left _ _
+  have hθ1 : ∀ ω, θ ω ≤ 1 := fun ω ↦ max_le zero_le_one (min_le_left _ _)
+  have hθmm : Measurable[early] θ :=
+    measurable_const.max (measurable_const.min (hdm.div hem.measurable))
+  have hθm : Measurable θ := hθmm.mono hmle le_rfl
+  have hθe : ∀ᵐ ω ∂N, ω.1.1 < ω.2.1 → θ ω * e ω = ω.2.1 - ω.1.1 := by
+    filter_upwards [hle] with ω h hlt
+    have h0 : 0 < ω.2.1 - ω.1.1 := sub_pos.2 hlt
+    have he0 : 0 < e ω := h0.trans_le h
+    have h1 : (ω.2.1 - ω.1.1) / e ω ≤ 1 := (div_le_one he0).2 h
+    simp only [hθ, min_eq_right h1, max_eq_right (div_nonneg h0.le he0.le)]
+    field_simp
+  let c : (ℝ × ℝ) × (ℝ × ℝ) → ℝ := fun ω ↦
+    if ω.1.1 = ω.2.1 then 1
+    else if ω.1.1 < ω.2.1 then (if ω.1.2 < ω.2.2 then θ ω else 0)
+    else (if ω.2.2 < ω.1.2 then θ ω.swap else 0)
+  have hcm : Measurable c := by
+    refine Measurable.ite (measurableSet_eq_fun (by fun_prop) (by fun_prop)) measurable_const
+      (Measurable.ite (measurableSet_lt (by fun_prop) (by fun_prop)) ?_ ?_)
+    · exact Measurable.ite (measurableSet_lt (by fun_prop) (by fun_prop)) hθm measurable_const
+    · exact Measurable.ite (measurableSet_lt (by fun_prop) (by fun_prop)) (hθm.comp measurable_swap)
+        measurable_const
+  have hc0 : ∀ ω, 0 ≤ c ω := by
+    intro ω
+    simp only [c]
+    split_ifs <;> first | exact zero_le_one | exact hθ0 _ | exact le_rfl
+  have hc1 : ∀ ω, c ω ≤ 1 := by
+    intro ω
+    simp only [c]
+    split_ifs <;> first | exact le_rfl | exact hθ1 _ | exact zero_le_one
+  have hcs : ∀ ω, c ω.swap = c ω := by
+    intro ω
+    simp only [c, Prod.fst_swap, Prod.snd_swap, Prod.swap_swap]
+    rcases lt_trichotomy ω.1.1 ω.2.1 with h | h | h
+    · simp only [h.ne', h.not_gt, h.ne, h, ↓reduceIte]
+    · simp only [h, ↓reduceIte]
+    · simp only [h.ne', h.not_gt, h.ne, h, ↓reduceIte]
+  have hci : Integrable (fun ω ↦ c ω * (ω.2.2 - ω.1.2)) N :=
+    hzz.bdd_mul hcm.aestronglyMeasurable (.of_forall fun ω ↦ by
+      rw [Real.norm_eq_abs, abs_of_nonneg (hc0 ω)]; exact hc1 ω)
+  have hθpos : Integrable (θ * pos) N :=
+    hposi.bdd_mul hθm.aestronglyMeasurable (.of_forall fun ω ↦ by
+      rw [Real.norm_eq_abs, abs_of_nonneg (hθ0 ω)]; exact hθ1 ω)
+  -- the earlier price of the first copy is lower
+  have key : ∀ B : Set (ℝ × ℝ), MeasurableSet B → (∀ p ∈ B, p.1 < p.2) →
+      ∫ ω in G ⁻¹' B, c ω * (ω.2.2 - ω.1.2) ∂N = ∫ ω in G ⁻¹' B, (ω.2.1 - ω.1.1) ∂N := by
+    intro B hB hlt
+    have hs : MeasurableSet[early] (G ⁻¹' B) := ⟨B, hB, rfl⟩
+    calc ∫ ω in G ⁻¹' B, c ω * (ω.2.2 - ω.1.2) ∂N = ∫ ω in G ⁻¹' B, (θ * pos) ω ∂N := by
+          refine setIntegral_congr_fun (hmle _ hs) fun ω hω ↦ ?_
+          have h : ω.1.1 < ω.2.1 := hlt _ hω
+          simp only [c, Pi.mul_apply, hpos, h.ne, h, ↓reduceIte]
+          split_ifs with h2
+          · rw [max_eq_left (sub_nonneg.2 h2.le)]
+          · rw [max_eq_right (sub_nonpos.2 (not_lt.1 h2)), zero_mul, mul_zero]
+      _ = ∫ ω in G ⁻¹' B, (N[θ * pos | early]) ω ∂N := (setIntegral_condExp hmle hθpos hs).symm
+      _ = ∫ ω in G ⁻¹' B, (θ * e) ω ∂N := by
+          refine setIntegral_congr_ae (hmle _ hs) ?_
+          filter_upwards [condExp_stronglyMeasurable_mul_of_bound hmle hθmm.stronglyMeasurable hposi 1
+            (.of_forall fun ω ↦ by
+              rw [Real.norm_eq_abs, abs_of_nonneg (hθ0 ω)]; exact hθ1 ω)] with ω h _ using h
+      _ = _ := by
+          refine setIntegral_congr_ae (hmle _ hs) ?_
+          filter_upwards [hθe] with ω h hω using h (hlt _ hω)
+  -- it is higher
+  have key' : ∀ B : Set (ℝ × ℝ), MeasurableSet B → (∀ p ∈ B, p.2 < p.1) →
+      ∫ ω in G ⁻¹' B, c ω * (ω.2.2 - ω.1.2) ∂N = ∫ ω in G ⁻¹' B, (ω.2.1 - ω.1.1) ∂N := by
+    intro B hB hlt
+    have h := key (Prod.swap ⁻¹' B) (measurable_swap hB) fun p hp ↦ hlt _ hp
+    have h1 := swap_setIntegral hsw (fun ω ↦ c ω * (ω.2.2 - ω.1.2)) B
+    have h2 := swap_setIntegral hsw (fun ω ↦ ω.2.1 - ω.1.1) B
+    rw [h1, h2]
+    have e1 : ∀ ω : (ℝ × ℝ) × (ℝ × ℝ), c ω.swap * (ω.swap.2.2 - ω.swap.1.2) =
+        -(c ω * (ω.2.2 - ω.1.2)) := fun ω ↦ by
+      rw [hcs, Prod.fst_swap, Prod.snd_swap]; ring
+    have e2 : ∀ ω : (ℝ × ℝ) × (ℝ × ℝ), ω.swap.2.1 - ω.swap.1.1 = -(ω.2.1 - ω.1.1) := fun ω ↦ by
+      rw [Prod.fst_swap, Prod.snd_swap]; ring
+    simp_rw [e1, e2, integral_neg]
+    rw [neg_inj]
+    exact h
+  -- they agree
+  have key0 : ∀ B : Set (ℝ × ℝ), MeasurableSet B → (∀ p ∈ B, p.1 = p.2) →
+      ∫ ω in G ⁻¹' B, c ω * (ω.2.2 - ω.1.2) ∂N = ∫ ω in G ⁻¹' B, (ω.2.1 - ω.1.1) ∂N := by
+    intro B hB heq
+    have h1 : ∫ ω in G ⁻¹' B, c ω * (ω.2.2 - ω.1.2) ∂N = ∫ ω in G ⁻¹' B, (ω.2.2 - ω.1.2) ∂N := by
+      refine setIntegral_congr_fun (hGm hB) fun ω hω ↦ ?_
+      have h : ω.1.1 = ω.2.1 := heq _ hω
+      simp only [c, h, ↓reduceIte, one_mul]
+    rw [h1, integral_sub hy'.integrableOn hy.integrableOn, integral_sub hz'.integrableOn hz.integrableOn,
+      hm B hB, hm' B hB]
+  refine ⟨c, hcm, hc0, hc1, hcs, ?_, ?_⟩
+  · intro ω hω
+    rcases lt_trichotomy ω.1.1 ω.2.1 with h | h | h
+    · simp only [c, h.ne, h, ↓reduceIte] at hω
+      split_ifs at hω with h2
+      · exact .inl ⟨h.le, h2.le⟩
+      · exact absurd rfl hω
+    · exact .inr (.inr h)
+    · simp only [c, h.ne', h.not_gt, ↓reduceIte] at hω
+      split_ifs at hω with h2
+      · exact .inr (.inl ⟨h.le, h2.le⟩)
+      · exact absurd rfl hω
+  · intro B hB
+    have hl : MeasurableSet {p : ℝ × ℝ | p.1 < p.2} := measurableSet_lt measurable_fst measurable_snd
+    have hg : MeasurableSet {p : ℝ × ℝ | p.2 < p.1} := measurableSet_lt measurable_snd measurable_fst
+    have split : ∀ F : (ℝ × ℝ) × (ℝ × ℝ) → ℝ, Integrable F N → ∫ ω in G ⁻¹' B, F ω ∂N =
+        ∫ ω in G ⁻¹' (B ∩ {p | p.1 < p.2}), F ω ∂N + (∫ ω in G ⁻¹' ((B \ {p | p.1 < p.2}) ∩ {p | p.2 < p.1}), F ω ∂N +
+          ∫ ω in G ⁻¹' ((B \ {p | p.1 < p.2}) \ {p | p.2 < p.1}), F ω ∂N) := by
+      intro F hF
+      have h1 := integral_inter_add_sdiff (s := G ⁻¹' B) (hGm hl) hF.integrableOn
+      have h2 := integral_inter_add_sdiff (s := G ⁻¹' (B \ {p | p.1 < p.2})) (hGm hg) hF.integrableOn
+      exact h1.symm.trans (congrArg _ h2.symm)
+    rw [split _ hci, split _ hyy, key _ (hB.inter hl) fun p hp ↦ hp.2,
+      key' _ ((hB.diff hl).inter hg) fun p hp ↦ hp.2,
+      key0 _ ((hB.diff hl).diff hg) fun p hp ↦ le_antisymm (not_lt.1 hp.2) (not_lt.1 hp.1.2)]
+
+/-- The new joint law of the earlier and the later price: the later price of the first copy is kept
+with probability `c`, and otherwise the later price of the second copy takes its place. -/
+noncomputable def mixLaw (N : Measure ((ℝ × ℝ) × (ℝ × ℝ))) (c : (ℝ × ℝ) × (ℝ × ℝ) → ℝ) :
+    Measure (ℝ × ℝ) :=
+  (N.withDensity fun ω ↦ ENNReal.ofReal (c ω)).map (fun ω ↦ (ω.1.1, ω.1.2)) +
+  (N.withDensity fun ω ↦ ENNReal.ofReal (1 - c ω)).map (fun ω ↦ (ω.1.1, ω.2.2))
+
+theorem lintegral_mixLaw {c : (ℝ × ℝ) × (ℝ × ℝ) → ℝ} (hc : Measurable c) {f : ℝ × ℝ → ℝ≥0∞}
+    (hf : Measurable f) : ∫⁻ p, f p ∂(mixLaw N c) =
+      ∫⁻ ω, (ENNReal.ofReal (c ω) * f (ω.1.1, ω.1.2) + ENNReal.ofReal (1 - c ω) * f (ω.1.1, ω.2.2)) ∂N := by
+  have hc1 : Measurable fun ω ↦ ENNReal.ofReal (c ω) := by fun_prop
+  have hc2 : Measurable fun ω ↦ ENNReal.ofReal (1 - c ω) := by fun_prop
+  have hf1 : Measurable fun ω : (ℝ × ℝ) × (ℝ × ℝ) ↦ f (ω.1.1, ω.1.2) := by fun_prop
+  have hf2 : Measurable fun ω : (ℝ × ℝ) × (ℝ × ℝ) ↦ f (ω.1.1, ω.2.2) := by fun_prop
+  rw [mixLaw, lintegral_add_measure, lintegral_map hf (by fun_prop), lintegral_map hf (by fun_prop),
+    lintegral_withDensity_eq_lintegral_mul _ hc1 hf1, lintegral_withDensity_eq_lintegral_mul _ hc2 hf2,
+    ← lintegral_add_left (hc1.mul hf1)]
+  rfl
+
+theorem integral_mixLaw {c : (ℝ × ℝ) × (ℝ × ℝ) → ℝ} (hc : Measurable c) (h0 : ∀ ω, 0 ≤ c ω)
+    (h1 : ∀ ω, c ω ≤ 1) {g : ℝ × ℝ → ℝ} (hg : Measurable g)
+    (hg1 : Integrable (fun ω ↦ g (ω.1.1, ω.1.2)) N) (hg2 : Integrable (fun ω ↦ g (ω.1.1, ω.2.2)) N) :
+    Integrable g (mixLaw N c) ∧ ∫ p, g p ∂(mixLaw N c) =
+      ∫ ω, (c ω * g (ω.1.1, ω.1.2) + (1 - c ω) * g (ω.1.1, ω.2.2)) ∂N := by
+  have hc1 : Measurable fun ω ↦ ENNReal.ofReal (c ω) := by fun_prop
+  have hc2 : Measurable fun ω ↦ ENNReal.ofReal (1 - c ω) := by fun_prop
+  have hi1 : Integrable (fun ω ↦ c ω * g (ω.1.1, ω.1.2)) N :=
+    hg1.bdd_mul hc.aestronglyMeasurable (.of_forall fun ω ↦ by
+      rw [Real.norm_eq_abs, abs_of_nonneg (h0 ω)]; exact h1 ω)
+  have hi2 : Integrable (fun ω ↦ (1 - c ω) * g (ω.1.1, ω.2.2)) N :=
+    hg2.bdd_mul (measurable_const.sub hc).aestronglyMeasurable (c := 1) (.of_forall fun ω ↦ by
+      rw [Real.norm_eq_abs, abs_of_nonneg (sub_nonneg.2 (h1 ω))]; linarith [h0 ω])
+  have e1 : ∀ ω, (ENNReal.ofReal (c ω)).toReal • g (ω.1.1, ω.1.2) = c ω * g (ω.1.1, ω.1.2) := fun ω ↦ by
+    rw [ENNReal.toReal_ofReal (h0 ω), smul_eq_mul]
+  have e2 : ∀ ω, (ENNReal.ofReal (1 - c ω)).toReal • g (ω.1.1, ω.2.2) =
+      (1 - c ω) * g (ω.1.1, ω.2.2) := fun ω ↦ by
+    rw [ENNReal.toReal_ofReal (sub_nonneg.2 (h1 ω)), smul_eq_mul]
+  have hj1 : Integrable g ((N.withDensity fun ω ↦ ENNReal.ofReal (c ω)).map fun ω ↦ (ω.1.1, ω.1.2)) := by
+    rw [integrable_map_measure hg.aestronglyMeasurable (by fun_prop),
+      integrable_withDensity_iff_integrable_smul' hc1 (.of_forall fun ω ↦ ENNReal.ofReal_lt_top)]
+    simp only [Function.comp_apply, e1]
+    exact hi1
+  have hj2 : Integrable g ((N.withDensity fun ω ↦ ENNReal.ofReal (1 - c ω)).map
+      fun ω ↦ (ω.1.1, ω.2.2)) := by
+    rw [integrable_map_measure hg.aestronglyMeasurable (by fun_prop),
+      integrable_withDensity_iff_integrable_smul' hc2 (.of_forall fun ω ↦ ENNReal.ofReal_lt_top)]
+    simp only [Function.comp_apply, e2]
+    exact hi2
+  refine ⟨hj1.add_measure hj2, ?_⟩
+  rw [mixLaw, integral_add_measure hj1 hj2, integral_map (by fun_prop) hg.aestronglyMeasurable,
+    integral_map (by fun_prop) hg.aestronglyMeasurable,
+    integral_withDensity_eq_integral_toReal_smul hc1 (.of_forall fun ω ↦ ENNReal.ofReal_lt_top),
+    integral_withDensity_eq_integral_toReal_smul hc2 (.of_forall fun ω ↦ ENNReal.ofReal_lt_top),
+    integral_add hi1 hi2]
+  simp only [e1, e2]
+
+/-- **Exchange.**  Let the two copies be interchangeable, and let the later price of each copy be fair given
+both earlier prices.  Then there is a one-step martingale with the same two laws for which the sum of its
+own two prices is at least as expensive as the sum of the later price and the earlier price of the other
+copy, for every nonnegative convex payoff. -/
+theorem exchange [IsProbabilityMeasure N] (hsw : N.map Prod.swap = N)
+    (hy : Integrable (fun ω : (ℝ × ℝ) × (ℝ × ℝ) ↦ ω.1.1) N)
+    (hz : Integrable (fun ω : (ℝ × ℝ) × (ℝ × ℝ) ↦ ω.1.2) N)
+    (hm : ∀ B : Set (ℝ × ℝ), MeasurableSet B →
+      ∫ ω in (fun ω ↦ (ω.1.1, ω.2.1)) ⁻¹' B, ω.1.2 ∂N = ∫ ω in (fun ω ↦ (ω.1.1, ω.2.1)) ⁻¹' B, ω.1.1 ∂N) :
+    ∃ π : Measure (ℝ × ℝ), IsMartingaleLaw (N.map fun ω ↦ ω.1.1) (N.map fun ω ↦ ω.1.2) π ∧
+      ∀ φ : ℝ → ℝ, ConvexOn ℝ univ φ → (∀ s, 0 ≤ φ s) → ∀ a b : ℝ, 0 ≤ a → 0 ≤ b →
+        ∫⁻ ω, ENNReal.ofReal (φ (a * ω.2.1 + b * ω.1.2)) ∂N ≤
+          ∫⁻ p, ENNReal.ofReal (φ (a * p.1 + b * p.2)) ∂π := by
+  obtain ⟨c, hcm, hc0, hc1, hcs, hco, hce⟩ := exists_coin hsw hy hz hm
+  have hm' := swap_mean hsw hm
+  have hy' : Integrable (fun ω : (ℝ × ℝ) × (ℝ × ℝ) ↦ ω.2.1) N := swap_integrable hsw hy
+  have hz' : Integrable (fun ω : (ℝ × ℝ) × (ℝ × ℝ) ↦ ω.2.2) N := swap_integrable hsw hz
+  have hone : ∀ ω, ENNReal.ofReal (c ω) + ENNReal.ofReal (1 - c ω) = 1 := fun ω ↦ by
+    rw [← ENNReal.ofReal_add (hc0 ω) (sub_nonneg.2 (hc1 ω)), add_sub_cancel, ENNReal.ofReal_one]
+  have hfst : (mixLaw N c).map Prod.fst = N.map fun ω ↦ ω.1.1 := by
+    refine Measure.ext_of_lintegral _ fun f hf ↦ ?_
+    rw [lintegral_map hf measurable_fst, lintegral_map hf (by fun_prop),
+      lintegral_mixLaw hcm (f := fun p ↦ f p.1) (by fun_prop)]
+    refine lintegral_congr fun ω ↦ ?_
+    rw [← add_mul, hone, one_mul]
+  have hsnd : (mixLaw N c).map Prod.snd = N.map fun ω ↦ ω.1.2 := by
+    refine Measure.ext_of_lintegral _ fun f hf ↦ ?_
+    have h1 : Measurable fun ω : (ℝ × ℝ) × (ℝ × ℝ) ↦ ENNReal.ofReal (c ω) * f ω.1.2 := by fun_prop
+    rw [lintegral_map hf measurable_snd, lintegral_map hf (by fun_prop),
+      lintegral_mixLaw hcm (f := fun p ↦ f p.2) (by fun_prop), lintegral_add_left h1,
+      swap_lintegral hsw fun ω ↦ ENNReal.ofReal (1 - c ω) * f ω.2.2, ← lintegral_add_left h1]
+    refine lintegral_congr fun ω ↦ ?_
+    rw [hcs, Prod.snd_swap, ← add_mul, hone, one_mul]
+  have hprob : IsProbabilityMeasure (mixLaw N c) := by
+    refine ⟨?_⟩
+    have h : (mixLaw N c).map Prod.fst univ = 1 := by
+      rw [hfst, Measure.map_apply (by fun_prop) .univ, preimage_univ, measure_univ]
+    rwa [Measure.map_apply measurable_fst .univ, preimage_univ] at h
+  have hfi : Integrable (Prod.fst : ℝ × ℝ → ℝ) (mixLaw N c) :=
+    (integral_mixLaw hcm hc0 hc1 measurable_fst hy hy).1
+  have hsi : Integrable (Prod.snd : ℝ × ℝ → ℝ) (mixLaw N c) :=
+    (integral_mixLaw hcm hc0 hc1 measurable_snd hz hz').1
+  refine ⟨mixLaw N c, ⟨hfst, hsnd, ?_⟩, ?_⟩
+  · -- the martingale property
+    have hle : MeasurableSpace.comap (Prod.fst : ℝ × ℝ → ℝ) inferInstance ≤
+        (inferInstance : MeasurableSpace (ℝ × ℝ)) := measurable_fst.comap_le
+    refine (ae_eq_condExp_of_forall_setIntegral_eq hle hsi (fun _ _ _ ↦ hfi.integrableOn) ?_
+      (comap_measurable _).stronglyMeasurable.aestronglyMeasurable).symm
+    rintro _ ⟨A, hA, rfl⟩ -
+    have hA' : MeasurableSet ((Prod.fst : ℝ × ℝ → ℝ) ⁻¹' A) := measurable_fst hA
+    rw [eq_comm, ← sub_eq_zero, ← integral_sub hsi.integrableOn hfi.integrableOn, ← integral_indicator hA']
+    have hg : Measurable (((Prod.fst : ℝ × ℝ → ℝ) ⁻¹' A).indicator fun p : ℝ × ℝ ↦ p.2 - p.1) :=
+      (measurable_snd.sub measurable_fst).indicator hA'
+    have hS : MeasurableSet ((fun ω : (ℝ × ℝ) × (ℝ × ℝ) ↦ (ω.1.1, ω.2.1)) ⁻¹' (Prod.fst ⁻¹' A)) :=
+      (by fun_prop : Measurable fun ω : (ℝ × ℝ) × (ℝ × ℝ) ↦ (ω.1.1, ω.2.1)) hA'
+    have h1 : Integrable (fun ω : (ℝ × ℝ) × (ℝ × ℝ) ↦
+        ((Prod.fst : ℝ × ℝ → ℝ) ⁻¹' A).indicator (fun p : ℝ × ℝ ↦ p.2 - p.1) (ω.1.1, ω.1.2)) N :=
+      (hz.sub hy).indicator hS
+    have h2 : Integrable (fun ω : (ℝ × ℝ) × (ℝ × ℝ) ↦
+        ((Prod.fst : ℝ × ℝ → ℝ) ⁻¹' A).indicator (fun p : ℝ × ℝ ↦ p.2 - p.1) (ω.1.1, ω.2.2)) N :=
+      (hz'.sub hy).indicator hS
+    rw [(integral_mixLaw hcm hc0 hc1 hg h1 h2).2]
+    have hci : Integrable (fun ω : (ℝ × ℝ) × (ℝ × ℝ) ↦ c ω * (ω.2.2 - ω.1.2)) N :=
+      (hz'.sub hz).bdd_mul hcm.aestronglyMeasurable (.of_forall fun ω ↦ by
+        rw [Real.norm_eq_abs, abs_of_nonneg (hc0 ω)]; exact hc1 ω)
+    have h3 : ∫ ω, (c ω * ((Prod.fst : ℝ × ℝ → ℝ) ⁻¹' A).indicator (fun p : ℝ × ℝ ↦ p.2 - p.1) (ω.1.1, ω.1.2) +
+        (1 - c ω) * ((Prod.fst : ℝ × ℝ → ℝ) ⁻¹' A).indicator (fun p : ℝ × ℝ ↦ p.2 - p.1) (ω.1.1, ω.2.2)) ∂N =
+        ∫ ω in (fun ω : (ℝ × ℝ) × (ℝ × ℝ) ↦ (ω.1.1, ω.2.1)) ⁻¹' (Prod.fst ⁻¹' A),
+          ((ω.2.2 - ω.2.1) + ((ω.2.1 - ω.1.1) - c ω * (ω.2.2 - ω.1.2))) ∂N := by
+      rw [← integral_indicator hS]
+      refine integral_congr_ae (.of_forall fun ω ↦ ?_)
+      by_cases h : ω.1.1 ∈ A
+      · simp only [indicator, mem_preimage, h, ↓reduceIte]
+        ring
+      · simp only [indicator, mem_preimage, h, ↓reduceIte, mul_zero, add_zero]
+    have i1 : Integrable (fun ω : (ℝ × ℝ) × (ℝ × ℝ) ↦ ω.2.2 - ω.2.1) N := hz'.sub hy'
+    have i2 : Integrable (fun ω : (ℝ × ℝ) × (ℝ × ℝ) ↦ ω.2.1 - ω.1.1) N := hy'.sub hy
+    have i3 : Integrable (fun ω : (ℝ × ℝ) × (ℝ × ℝ) ↦ ω.2.1 - ω.1.1 - c ω * (ω.2.2 - ω.1.2)) N :=
+      i2.sub hci
+    rw [h3, integral_add i1.integrableOn i3.integrableOn,
+      integral_sub hz'.integrableOn hy'.integrableOn, integral_sub i2.integrableOn hci.integrableOn,
+      hm' _ hA', hce _ hA', sub_self, sub_self, add_zero]
+  · -- no convex payoff loses
+    intro φ hφ hφ0 a b ha hb
+    have hφm : Measurable φ :=
+      (continuousOn_univ.1 (hφ.continuousOn isOpen_univ)).measurable
+    rw [lintegral_mixLaw hcm (f := fun p ↦ ENNReal.ofReal (φ (a * p.1 + b * p.2))) (by fun_prop)]
+    set L := ∫⁻ ω, ENNReal.ofReal (φ (a * ω.2.1 + b * ω.1.2)) ∂N with hL
+    set R := ∫⁻ ω, (ENNReal.ofReal (c ω) * ENNReal.ofReal (φ (a * ω.1.1 + b * ω.1.2)) +
+      ENNReal.ofReal (1 - c ω) * ENNReal.ofReal (φ (a * ω.1.1 + b * ω.2.2))) ∂N with hR
+    have hL' : L = ∫⁻ ω, ENNReal.ofReal (φ (a * ω.1.1 + b * ω.2.2)) ∂N := swap_lintegral hsw _
+    have hR' : R = ∫⁻ ω, (ENNReal.ofReal (c ω) * ENNReal.ofReal (φ (a * ω.2.1 + b * ω.2.2)) +
+        ENNReal.ofReal (1 - c ω) * ENNReal.ofReal (φ (a * ω.2.1 + b * ω.1.2))) ∂N := by
+      rw [hR, swap_lintegral hsw]
+      simp only [hcs, Prod.fst_swap, Prod.snd_swap]
+    have h2 : 2 * L ≤ 2 * R := by
+      calc 2 * L = ∫⁻ ω, (ENNReal.ofReal (φ (a * ω.2.1 + b * ω.1.2)) +
+            ENNReal.ofReal (φ (a * ω.1.1 + b * ω.2.2))) ∂N := by
+            rw [two_mul, lintegral_add_left (by fun_prop), ← hL, ← hL']
+        _ ≤ ∫⁻ ω, ((ENNReal.ofReal (c ω) * ENNReal.ofReal (φ (a * ω.1.1 + b * ω.1.2)) +
+              ENNReal.ofReal (1 - c ω) * ENNReal.ofReal (φ (a * ω.1.1 + b * ω.2.2))) +
+            (ENNReal.ofReal (c ω) * ENNReal.ofReal (φ (a * ω.2.1 + b * ω.2.2)) +
+              ENNReal.ofReal (1 - c ω) * ENNReal.ofReal (φ (a * ω.2.1 + b * ω.1.2)))) ∂N := by
+            refine lintegral_mono fun ω ↦ ?_
+            have hc' : 0 ≤ 1 - c ω := sub_nonneg.2 (hc1 ω)
+            simp only [← ENNReal.ofReal_mul (hc0 ω), ← ENNReal.ofReal_mul hc']
+            rw [← ENNReal.ofReal_add (hφ0 _) (hφ0 _),
+              ← ENNReal.ofReal_add (mul_nonneg (hc0 ω) (hφ0 _)) (mul_nonneg hc' (hφ0 _)),
+              ← ENNReal.ofReal_add (mul_nonneg (hc0 ω) (hφ0 _)) (mul_nonneg hc' (hφ0 _)),
+              ← ENNReal.ofReal_add (add_nonneg (mul_nonneg (hc0 ω) (hφ0 _)) (mul_nonneg hc' (hφ0 _)))
+                (add_nonneg (mul_nonneg (hc0 ω) (hφ0 _)) (mul_nonneg hc' (hφ0 _)))]
+            refine ENNReal.ofReal_le_ofReal ?_
+            by_cases h0 : c ω = 0
+            · rw [h0]; linarith
+            have h1 : φ (a * ω.2.1 + b * ω.1.2) + φ (a * ω.1.1 + b * ω.2.2) ≤
+                φ (a * ω.1.1 + b * ω.1.2) + φ (a * ω.2.1 + b * ω.2.2) := by
+              rcases hco ω h0 with ⟨h3, h4⟩ | ⟨h3, h4⟩ | h3
+              · exact convex_cross hφ (mul_le_mul_of_nonneg_left h3 ha) (mul_le_mul_of_nonneg_left h4 hb)
+              · have := convex_cross hφ (mul_le_mul_of_nonneg_left h3 ha) (mul_le_mul_of_nonneg_left h4 hb)
+                linarith
+              · rw [h3]
+            nlinarith [mul_nonneg (hc0 ω) (sub_nonneg.2 h1)]
+        _ = 2 * R := by
+            rw [two_mul, lintegral_add_left (by fun_prop), ← hR, ← hR']
+    exact (ENNReal.mul_le_mul_iff_right two_ne_zero ENNReal.ofNat_ne_top).1 h2
+
+end Exchange
+
+/-! ### Two copies that are independent given the early price -/
+
+section Copies
+
+variable {Ω : Type*} [MeasurableSpace Ω] {P : Measure Ω} [IsProbabilityMeasure P]
+  {X : Ω → ℝ} {W : Ω → ℝ × ℝ}
+
+theorem measurable_inner (κ : Kernel ℝ (ℝ × ℝ)) [IsMarkovKernel κ] {f : (ℝ × ℝ) × (ℝ × ℝ) → ℝ≥0∞}
+    (hf : Measurable f) : Measurable fun a : ℝ × (ℝ × ℝ) ↦ ∫⁻ q, f (a.2, q) ∂(κ a.1) := by
+  have h : Measurable (Function.uncurry fun (a : ℝ × (ℝ × ℝ)) (q : ℝ × ℝ) ↦ f (a.2, q)) := by
+    fun_prop
+  exact h.lintegral_kernel_prod_right (κ := κ.comap (Prod.fst : ℝ × (ℝ × ℝ) → ℝ) measurable_fst)
+
+/-- Two copies of the later prices `W` that are independent of each other given the early price `X`. -/
+noncomputable def copies (P : Measure Ω) [IsProbabilityMeasure P] (W : Ω → ℝ × ℝ) (hX : Measurable X) :
+    Measure ((ℝ × ℝ) × (ℝ × ℝ)) :=
+  (P ⊗ₘ ((condDistrib W X P).comap X hX)).map fun a ↦ (W a.1, a.2)
+
+theorem copies_prob (hX : Measurable X) (hW : Measurable W) : IsProbabilityMeasure (copies P W hX) :=
+  (Measure.isProbabilityMeasure_map_iff (by fun_prop)).2 inferInstance
+
+/-- Means under the law of the two copies. -/
+theorem lintegral_copies (hX : Measurable X) (hW : Measurable W) {F : (ℝ × ℝ) × (ℝ × ℝ) → ℝ≥0∞}
+    (hF : Measurable F) :
+    ∫⁻ ω, F ω ∂(copies P W hX) = ∫⁻ ω, ∫⁻ q, F (W ω, q) ∂(condDistrib W X P (X ω)) ∂P := by
+  rw [copies, lintegral_map hF (by fun_prop),
+    Measure.lintegral_compProd (f := fun a : Ω × (ℝ × ℝ) ↦ F (W a.1, a.2)) (by fun_prop)]
+  rfl
+
+/-- Disintegration of the law of `(X, W)`. -/
+theorem lintegral_joint (hX : Measurable X) (hW : Measurable W) {G : ℝ × (ℝ × ℝ) → ℝ≥0∞}
+    (hG : Measurable G) :
+    ∫⁻ ω, G (X ω, W ω) ∂P = ∫⁻ ω, ∫⁻ p, G (X ω, p) ∂(condDistrib W X P (X ω)) ∂P := by
+  have h := compProd_map_condDistrib (μ := P) (X := X) (Y := W) hX.aemeasurable hW.aemeasurable
+  have h1 : ∫⁻ ω, G (X ω, W ω) ∂P = ∫⁻ a, G a ∂(P.map fun ω ↦ (X ω, W ω)) :=
+    (lintegral_map hG (by fun_prop)).symm
+  rw [h1, ← h, Measure.lintegral_compProd hG]
+  exact lintegral_map (f := fun x ↦ ∫⁻ p, G (x, p) ∂(condDistrib W X P x)) hG.lintegral_kernel_prod_right' hX
+
+/-- The two copies can change places. -/
+theorem copies_swap (hX : Measurable X) (hW : Measurable W) :
+    (copies P W hX).map Prod.swap = copies P W hX := by
+  refine Measure.ext_of_lintegral _ fun f hf ↦ ?_
+  have hf' : Measurable fun ω : (ℝ × ℝ) × (ℝ × ℝ) ↦ f ω.swap := by fun_prop
+  rw [lintegral_map hf measurable_swap, lintegral_copies hX hW hf', lintegral_copies hX hW hf]
+  have e1 := lintegral_joint (P := P) hX hW (measurable_inner (condDistrib W X P) hf')
+  have e2 := lintegral_joint (P := P) hX hW (measurable_inner (condDistrib W X P) hf)
+  have e3 : ∀ ω, ∫⁻ p, ∫⁻ q, f (q, p) ∂(condDistrib W X P (X ω)) ∂(condDistrib W X P (X ω)) =
+      ∫⁻ p, ∫⁻ q, f (p, q) ∂(condDistrib W X P (X ω)) ∂(condDistrib W X P (X ω)) := fun ω ↦
+    lintegral_lintegral_swap (f := fun p q ↦ f (q, p)) (by fun_prop)
+  simp only [Prod.swap_prod_mk] at e1 ⊢
+  rw [e1, e2]
+  exact lintegral_congr e3
+
+/-- Each copy has the law of `W`. -/
+theorem copies_fst (hX : Measurable X) (hW : Measurable W) :
+    (copies P W hX).map Prod.fst = P.map W := by
+  refine Measure.ext_of_lintegral _ fun f hf ↦ ?_
+  rw [lintegral_map hf measurable_fst, lintegral_copies hX hW (F := fun ω ↦ f ω.1) (by fun_prop),
+    lintegral_map hf hW]
+  refine lintegral_congr fun ω ↦ ?_
+  simp only [lintegral_const, measure_univ, mul_one]
+
+theorem integral_copies (hX : Measurable X) (hW : Measurable W) {F : (ℝ × ℝ) × (ℝ × ℝ) → ℝ}
+    (hF : Integrable F (copies P W hX)) :
+    ∫ ω, F ω ∂(copies P W hX) = ∫ ω, ∫ q, F (W ω, q) ∂(condDistrib W X P (X ω)) ∂P := by
+  have hm : Measurable fun a : Ω × (ℝ × ℝ) ↦ (W a.1, a.2) := by fun_prop
+  have hi : Integrable (fun a : Ω × (ℝ × ℝ) ↦ F (W a.1, a.2))
+      (P ⊗ₘ ((condDistrib W X P).comap X hX)) := (integrable_map_measure hF.1 hm.aemeasurable).1 hF
+  rw [copies, integral_map hm.aemeasurable hF.1, Measure.integral_compProd hi]
+  rfl
+
+end Copies
+
+/-- Jensen's inequality for a nonnegative convex function, whether or not its mean is finite. -/
+theorem jensen {α : Type*} [MeasurableSpace α] {ρ : Measure α} [IsProbabilityMeasure ρ] {φ : ℝ → ℝ}
+    (hφ : ConvexOn ℝ univ φ) (hφ0 : ∀ s, 0 ≤ φ s) {f : α → ℝ} (hf : Integrable f ρ) :
+    ENNReal.ofReal (φ (∫ x, f x ∂ρ)) ≤ ∫⁻ x, ENNReal.ofReal (φ (f x)) ∂ρ := by
+  have hc : Continuous φ := continuousOn_univ.1 (hφ.continuousOn isOpen_univ)
+  by_cases hi : ∫⁻ x, ENNReal.ofReal (φ (f x)) ∂ρ = ∞
+  · rw [hi]; exact le_top
+  have hg : Integrable (fun x ↦ φ (f x)) ρ := by
+    refine ⟨hc.comp_aestronglyMeasurable hf.1, ?_⟩
+    rw [hasFiniteIntegral_iff_ofReal (.of_forall fun x ↦ hφ0 _)]
+    exact lt_top_iff_ne_top.2 hi
+  rw [← ofReal_integral_eq_lintegral_ofReal hg (.of_forall fun x ↦ hφ0 _)]
+  exact ENNReal.ofReal_le_ofReal (hφ.map_integral_le hc.continuousOn isClosed_univ
+    (.of_forall fun x ↦ mem_univ _) hf hg)
+/-! ### Three prices of a martingale -/
+
+/-- **Three prices.**  For a martingale with prices `X, Y, Z` at three dates there is the law `π` of a
+one-step martingale with the laws of `Y` and `Z`, such that for every nonnegative convex payoff of
+`a X + b Z` the payoff of `a Y + b Z` under `π` is at least as expensive. -/
+theorem three_prices {Ω : Type*} [MeasurableSpace Ω] {P : Measure Ω} [IsProbabilityMeasure P]
+    {X Y Z : Ω → ℝ} (hX : Measurable X) (hY : Measurable Y) (hZ : Measurable Z)
+    (hXi : Integrable X P) (hYi : Integrable Y P) (hZi : Integrable Z P)
+    (h1 : ∀ A : Set ℝ, MeasurableSet A → ∫ ω in X ⁻¹' A, Y ω ∂P = ∫ ω in X ⁻¹' A, X ω ∂P)
+    (h2 : ∀ B : Set (ℝ × ℝ), MeasurableSet B →
+      ∫ ω in (fun ω ↦ (X ω, Y ω)) ⁻¹' B, Z ω ∂P = ∫ ω in (fun ω ↦ (X ω, Y ω)) ⁻¹' B, Y ω ∂P) :
+    ∃ π : Measure (ℝ × ℝ), IsMartingaleLaw (P.map Y) (P.map Z) π ∧
+      ∀ φ : ℝ → ℝ, ConvexOn ℝ univ φ → (∀ s, 0 ≤ φ s) → ∀ a b : ℝ, 0 ≤ a → 0 ≤ b →
+        ∫⁻ ω, ENNReal.ofReal (φ (a * X ω + b * Z ω)) ∂P ≤
+          ∫⁻ p, ENNReal.ofReal (φ (a * p.1 + b * p.2)) ∂π := by
+  set W : Ω → ℝ × ℝ := fun ω ↦ (Y ω, Z ω) with hWdef
+  have hW : Measurable W := hY.prodMk hZ
+  set κ : Kernel ℝ (ℝ × ℝ) := condDistrib W X P with hκ
+  have hp : IsProbabilityMeasure (copies P W hX) := copies_prob hX hW
+  have hf := copies_fst (P := P) hX hW
+  have hy : Integrable (fun ω : (ℝ × ℝ) × (ℝ × ℝ) ↦ ω.1.1) (copies P W hX) := by
+    have h : Integrable (Prod.fst : ℝ × ℝ → ℝ) ((copies P W hX).map Prod.fst) := by
+      rw [hf]
+      exact (integrable_map_measure measurable_fst.aestronglyMeasurable hW.aemeasurable).2 hYi
+    exact (integrable_map_measure measurable_fst.aestronglyMeasurable measurable_fst.aemeasurable).1 h
+  have hz : Integrable (fun ω : (ℝ × ℝ) × (ℝ × ℝ) ↦ ω.1.2) (copies P W hX) := by
+    have h : Integrable (Prod.snd : ℝ × ℝ → ℝ) ((copies P W hX).map Prod.fst) := by
+      rw [hf]
+      exact (integrable_map_measure measurable_snd.aestronglyMeasurable hW.aemeasurable).2 hZi
+    exact (integrable_map_measure measurable_snd.aestronglyMeasurable measurable_fst.aemeasurable).1 h
+  -- the later price of a copy is fair given both earlier prices
+  have hm : ∀ B : Set (ℝ × ℝ), MeasurableSet B →
+      ∫ ω in (fun ω ↦ (ω.1.1, ω.2.1)) ⁻¹' B, ω.1.2 ∂(copies P W hX) =
+        ∫ ω in (fun ω ↦ (ω.1.1, ω.2.1)) ⁻¹' B, ω.1.1 ∂(copies P W hX) := by
+    intro B hB
+    have hG : Measurable fun ω : (ℝ × ℝ) × (ℝ × ℝ) ↦ (ω.1.1, ω.2.1) := by fun_prop
+    have hzy : Integrable (fun ω : (ℝ × ℝ) × (ℝ × ℝ) ↦ ω.1.2 - ω.1.1) (copies P W hX) := hz.sub hy
+    rw [← sub_eq_zero, ← integral_sub hz.integrableOn hy.integrableOn, ← integral_indicator (hG hB),
+      integral_copies hX hW (hzy.indicator (hG hB))]
+    -- the probability, given `X = x`, that the second copy makes `(y, y')` lie in `B`
+    let H : ℝ × ℝ → ℝ := fun r ↦ (κ r.1).real {q | (r.2, q.1) ∈ B}
+    have hHm : Measurable H := by
+      have ht : MeasurableSet {b : (ℝ × ℝ) × (ℝ × ℝ) | (b.1.2, b.2.1) ∈ B} :=
+        (by fun_prop : Measurable fun b : (ℝ × ℝ) × (ℝ × ℝ) ↦ (b.1.2, b.2.1)) hB
+      exact (Kernel.measurable_kernel_prodMk_left (κ := κ.comap (Prod.fst : ℝ × ℝ → ℝ) measurable_fst)
+        ht).ennreal_toReal
+    have hin : ∀ ω, ∫ q, ((fun ω : (ℝ × ℝ) × (ℝ × ℝ) ↦ (ω.1.1, ω.2.1)) ⁻¹' B).indicator
+        (fun ω ↦ ω.1.2 - ω.1.1) (W ω, q) ∂(κ (X ω)) = H (X ω, Y ω) * (Z ω - Y ω) := by
+      intro ω
+      have hs : MeasurableSet {q : ℝ × ℝ | (Y ω, q.1) ∈ B} :=
+        (by fun_prop : Measurable fun q : ℝ × ℝ ↦ (Y ω, q.1)) hB
+      have := integral_indicator_const (μ := κ (X ω)) (Z ω - Y ω) hs
+      rw [smul_eq_mul] at this
+      exact this
+    have hV : Measurable fun ω ↦ (X ω, Y ω) := hX.prodMk hY
+    have hle : MeasurableSpace.comap (fun ω ↦ (X ω, Y ω)) inferInstance ≤ ‹MeasurableSpace Ω› :=
+      hV.comap_le
+    have hZY : Integrable (fun ω ↦ Z ω - Y ω) P := hZi.sub hYi
+    have hzero : (fun _ : Ω ↦ (0 : ℝ)) =ᵐ[P]
+        P[fun ω ↦ Z ω - Y ω | MeasurableSpace.comap (fun ω ↦ (X ω, Y ω)) inferInstance] := by
+      refine ae_eq_condExp_of_forall_setIntegral_eq hle hZY
+        (fun _ _ _ ↦ (integrable_zero _ _ _).integrableOn) ?_ aestronglyMeasurable_const
+      rintro _ ⟨C, hC, rfl⟩ -
+      rw [integral_sub hZi.integrableOn hYi.integrableOn, h2 C hC, sub_self, integral_zero]
+    have hHs : StronglyMeasurable[MeasurableSpace.comap (fun ω ↦ (X ω, Y ω)) inferInstance]
+        fun ω ↦ H (X ω, Y ω) := (hHm.comp (comap_measurable _)).stronglyMeasurable
+    have hHb : ∀ ω, ‖H (X ω, Y ω)‖ ≤ 1 := fun ω ↦ by
+      rw [Real.norm_eq_abs, abs_of_nonneg measureReal_nonneg]
+      exact measureReal_le_one
+    calc ∫ ω, ∫ q, ((fun ω : (ℝ × ℝ) × (ℝ × ℝ) ↦ (ω.1.1, ω.2.1)) ⁻¹' B).indicator
+          (fun ω ↦ ω.1.2 - ω.1.1) (W ω, q) ∂(κ (X ω)) ∂P
+        = ∫ ω, ((fun ω ↦ H (X ω, Y ω)) * fun ω ↦ Z ω - Y ω) ω ∂P := integral_congr_ae (.of_forall hin)
+      _ = ∫ ω, (P[(fun ω ↦ H (X ω, Y ω)) * fun ω ↦ Z ω - Y ω |
+            MeasurableSpace.comap (fun ω ↦ (X ω, Y ω)) inferInstance]) ω ∂P := (integral_condExp hle).symm
+      _ = ∫ _, (0 : ℝ) ∂P := by
+          refine integral_congr_ae ?_
+          filter_upwards [condExp_stronglyMeasurable_mul_of_bound hle hHs hZY 1 (.of_forall hHb), hzero]
+            with ω e1 e2
+          rw [e1, Pi.mul_apply, ← e2, mul_zero]
+      _ = 0 := integral_zero _ _
+  obtain ⟨π, hπ, hπφ⟩ := exchange (copies_swap hX hW) hy hz hm
+  have l1 : (copies P W hX).map (fun ω ↦ ω.1.1) = P.map Y := by
+    have h : (copies P W hX).map (fun ω ↦ ω.1.1) = ((copies P W hX).map Prod.fst).map Prod.fst :=
+      (Measure.map_map measurable_fst measurable_fst).symm
+    rw [h, hf, Measure.map_map measurable_fst hW]
+    rfl
+  have l2 : (copies P W hX).map (fun ω ↦ ω.1.2) = P.map Z := by
+    have h : (copies P W hX).map (fun ω ↦ ω.1.2) = ((copies P W hX).map Prod.fst).map Prod.snd :=
+      (Measure.map_map measurable_snd measurable_fst).symm
+    rw [h, hf, Measure.map_map measurable_snd hW]
+    rfl
+  rw [l1, l2] at hπ
+  refine ⟨π, hπ, fun φ hφ hφ0 a b ha hb ↦ ?_⟩
+  have hφm : Measurable φ := (continuousOn_univ.1 (hφ.continuousOn isOpen_univ)).measurable
+  -- the mean of `Y` given `X`
+  have hmean : ∀ᵐ ω ∂P, ∫ q, q.1 ∂(κ (X ω)) = X ω := by
+    have hXX : X =ᵐ[P] P[Y | MeasurableSpace.comap X inferInstance] := by
+      refine ae_eq_condExp_of_forall_setIntegral_eq hX.comap_le hYi (fun _ _ _ ↦ hXi.integrableOn) ?_
+        (comap_measurable X).stronglyMeasurable.aestronglyMeasurable
+      rintro _ ⟨A, hA, rfl⟩ -
+      exact (h1 A hA).symm
+    filter_upwards [hXX, condExp_ae_eq_integral_condDistrib (μ := P) (Y := W) (f := Prod.fst) hX
+      hW.aemeasurable measurable_fst.stronglyMeasurable hYi] with ω e1 e2
+    exact e2.symm.trans e1.symm
+  have hint : ∀ᵐ ω ∂P, Integrable (fun q : ℝ × ℝ ↦ q.1) (κ (X ω)) := by
+    refine Integrable.condDistrib_ae (f := fun r : ℝ × (ℝ × ℝ) ↦ r.2.1) hX.aemeasurable hW.aemeasurable ?_
+    exact (integrable_map_measure (by fun_prop) (by fun_prop)).2 hYi
+  calc ∫⁻ ω, ENNReal.ofReal (φ (a * X ω + b * Z ω)) ∂P
+      ≤ ∫⁻ ω, ∫⁻ q, ENNReal.ofReal (φ (a * q.1 + b * (W ω).2)) ∂(κ (X ω)) ∂P := by
+        refine lintegral_mono_ae ?_
+        filter_upwards [hmean, hint] with ω e1 e2
+        have hi : Integrable (fun q : ℝ × ℝ ↦ a * q.1 + b * Z ω) (κ (X ω)) :=
+          (e2.const_mul a).add (integrable_const _)
+        have h3 := jensen hφ hφ0 hi
+        rw [integral_add (e2.const_mul a) (integrable_const _), integral_const_mul, e1, integral_const,
+          probReal_univ, one_smul] at h3
+        exact h3
+    _ = ∫⁻ ω, ENNReal.ofReal (φ (a * ω.2.1 + b * ω.1.2)) ∂(copies P W hX) :=
+        (lintegral_copies hX hW (F := fun ω ↦ ENNReal.ofReal (φ (a * ω.2.1 + b * ω.1.2)))
+          (by fun_prop)).symm
+    _ ≤ _ := hπφ φ hφ hφ0 a b ha hb
+
+/-- `three_prices` for every convex payoff, with means in `[-∞, ∞]`. -/
+theorem three_prices_expect {Ω : Type*} [MeasurableSpace Ω] {P : Measure Ω} [IsProbabilityMeasure P]
+    {X Y Z : Ω → ℝ} (hX : Measurable X) (hY : Measurable Y) (hZ : Measurable Z)
+    (hXi : Integrable X P) (hYi : Integrable Y P) (hZi : Integrable Z P)
+    (h1 : ∀ A : Set ℝ, MeasurableSet A → ∫ ω in X ⁻¹' A, Y ω ∂P = ∫ ω in X ⁻¹' A, X ω ∂P)
+    (h2 : ∀ B : Set (ℝ × ℝ), MeasurableSet B →
+      ∫ ω in (fun ω ↦ (X ω, Y ω)) ⁻¹' B, Z ω ∂P = ∫ ω in (fun ω ↦ (X ω, Y ω)) ⁻¹' B, Y ω ∂P) :
+    ∃ π : Measure (ℝ × ℝ), IsMartingaleLaw (P.map Y) (P.map Z) π ∧
+      ∀ φ : ℝ → ℝ, ConvexOn ℝ univ φ → ∀ a b : ℝ, 0 ≤ a → 0 ≤ b →
+        expect P (fun ω ↦ φ (a * X ω + b * Z ω)) ≤ expect π (fun p ↦ φ (a * p.1 + b * p.2)) := by
+  obtain ⟨π, hπ, hπφ⟩ := three_prices hX hY hZ hXi hYi hZi h1 h2
+  refine ⟨π, hπ, fun φ hφ a b ha hb ↦ ?_⟩
+  have hc : Continuous φ := continuousOn_univ.1 (hφ.continuousOn isOpen_univ)
+  -- a line below `φ`
+  obtain ⟨α, β, hl⟩ := hφ.exists_affine_le_real isClosed_univ (hc.lowerSemicontinuous.lowerSemicontinuousOn _)
+  have hl' : ∀ s, α * s + β ≤ φ s := fun s ↦ hl s (mem_univ s)
+  set ψ : ℝ → ℝ := fun s ↦ φ s - (α * s + β) with hψ
+  have hψ0 : ∀ s, 0 ≤ ψ s := fun s ↦ sub_nonneg.2 (hl' s)
+  have hψc : ConvexOn ℝ univ ψ := by
+    refine ⟨convex_univ, fun x _ y _ r s hr hs hrs ↦ ?_⟩
+    have h := hφ.2 (mem_univ x) (mem_univ y) hr hs hrs
+    simp only [smul_eq_mul, hψ] at h ⊢
+    have e : α * (r * x + s * y) + β = r * (α * x + β) + s * (α * y + β) := by
+      linear_combination (-β) * hrs
+    linarith
+  have hψm : Measurable ψ := by fun_prop
+  -- integrability and means under `π`
+  have hp1 : Integrable (Prod.fst : ℝ × ℝ → ℝ) π := by
+    have h : Integrable (id : ℝ → ℝ) (π.map Prod.fst) := by
+      rw [hπ.fst]
+      exact (integrable_map_measure measurable_id.aestronglyMeasurable hY.aemeasurable).2 hYi
+    exact (integrable_map_measure measurable_id.aestronglyMeasurable measurable_fst.aemeasurable).1 h
+  have hp2 : Integrable (Prod.snd : ℝ × ℝ → ℝ) π := by
+    have h : Integrable (id : ℝ → ℝ) (π.map Prod.snd) := by
+      rw [hπ.snd]
+      exact (integrable_map_measure measurable_id.aestronglyMeasurable hZ.aemeasurable).2 hZi
+    exact (integrable_map_measure measurable_id.aestronglyMeasurable measurable_snd.aemeasurable).1 h
+  have hprob : IsProbabilityMeasure π := by
+    refine ⟨?_⟩
+    have h : π.map Prod.fst univ = 1 := by
+      rw [hπ.fst, Measure.map_apply hY .univ, preimage_univ, measure_univ]
+    rwa [Measure.map_apply measurable_fst .univ, preimage_univ] at h
+  have m1 : ∫ p, p.1 ∂π = ∫ ω, X ω ∂P := by
+    have h := integral_map (μ := π) (f := fun x : ℝ ↦ x) measurable_fst.aemeasurable
+      measurable_id.aestronglyMeasurable
+    have h' := integral_map (μ := P) (f := fun x : ℝ ↦ x) hY.aemeasurable measurable_id.aestronglyMeasurable
+    rw [hπ.fst] at h
+    have h3 := h1 univ .univ
+    rw [preimage_univ, setIntegral_univ, setIntegral_univ] at h3
+    rw [← h, h', h3]
+  have m2 : ∫ p, p.2 ∂π = ∫ ω, Z ω ∂P := by
+    have h := integral_map (μ := π) (f := fun x : ℝ ↦ x) measurable_snd.aemeasurable
+      measurable_id.aestronglyMeasurable
+    have h' := integral_map (μ := P) (f := fun x : ℝ ↦ x) hZ.aemeasurable measurable_id.aestronglyMeasurable
+    rw [hπ.snd] at h
+    rw [← h, h']
+  have j1 : Integrable (fun ω ↦ a * X ω + b * Z ω) P := (hXi.const_mul a).add (hZi.const_mul b)
+  have j2 : Integrable (fun p : ℝ × ℝ ↦ a * p.1 + b * p.2) π := (hp1.const_mul a).add (hp2.const_mul b)
+  have i1 : Integrable (fun ω ↦ α * (a * X ω + b * Z ω) + β) P := (j1.const_mul α).add (integrable_const β)
+  have i2 : Integrable (fun p : ℝ × ℝ ↦ α * (a * p.1 + b * p.2) + β) π :=
+    (j2.const_mul α).add (integrable_const β)
+  have e1 : (fun ω ↦ φ (a * X ω + b * Z ω)) =
+      fun ω ↦ ψ (a * X ω + b * Z ω) + (α * (a * X ω + b * Z ω) + β) := by
+    funext ω; simp only [hψ]; ring
+  have e2 : (fun p : ℝ × ℝ ↦ φ (a * p.1 + b * p.2)) =
+      fun p ↦ ψ (a * p.1 + b * p.2) + (α * (a * p.1 + b * p.2) + β) := by
+    funext p; simp only [hψ]; ring
+  have e3 : ∫ ω, (α * (a * X ω + b * Z ω) + β) ∂P = ∫ p, (α * (a * p.1 + b * p.2) + β) ∂π := by
+    rw [integral_add (j1.const_mul α) (integrable_const β), integral_add (j2.const_mul α) (integrable_const β),
+      integral_const_mul, integral_const_mul, integral_add (hXi.const_mul a) (hZi.const_mul b),
+      integral_add (hp1.const_mul a) (hp2.const_mul b), integral_const_mul, integral_const_mul,
+      integral_const_mul, integral_const_mul, m1, m2, integral_const, integral_const, probReal_univ,
+      probReal_univ]
+  rw [e1, e2, expect_add (by fun_prop) (fun ω ↦ hψ0 _) i1, expect_add (by fun_prop) (fun p ↦ hψ0 _) i2, e3]
+  exact add_le_add (EReal.coe_ennreal_le_coe_ennreal_iff.2 (hπφ ψ hψc hψ0 a b ha hb)) le_rfl
+
+/-! ### The theorems -/
+
+/-- **One model for all convex payoffs.**  Let `X` be a martingale, indexed by any set of dates, and let
+`i ≤ j ≤ k`.  There is the law `π` of a one-step martingale with the laws of `X j` and `X k` such that for
+every convex `φ` and all weights `a, b ≥ 0` the mean of `φ (a X i + b X k)` is at most the mean of
+`φ (a y + b z)` under `π`. -/
+theorem exists_martingaleLaw {Ω ι : Type*} [Preorder ι] {m0 : MeasurableSpace Ω} {P : Measure Ω}
+    [IsProbabilityMeasure P] {ℱ : Filtration ι m0} {X : ι → Ω → ℝ} (hX : Martingale X ℱ P) {i j k : ι}
+    (hij : i ≤ j) (hjk : j ≤ k) :
+    ∃ π : Measure (ℝ × ℝ), IsMartingaleLaw (P.map (X j)) (P.map (X k)) π ∧
+      ∀ φ : ℝ → ℝ, ConvexOn ℝ univ φ → ∀ a b : ℝ, 0 ≤ a → 0 ≤ b →
+        expect P (fun ω ↦ φ (a * X i ω + b * X k ω)) ≤ expect π (fun p ↦ φ (a * p.1 + b * p.2)) := by
+  have hm : ∀ i, Measurable (X i) := fun i ↦ ((hX.1 i).mono (ℱ.le i)).measurable
+  have hi : Measurable[ℱ j] (X i) := ((hX.1 i).mono (ℱ.mono hij)).measurable
+  exact three_prices_expect (hm i) (hm j) (hm k) (hX.integrable i) (hX.integrable j) (hX.integrable k)
+    (fun A hA ↦ (hX.setIntegral_eq hij ((hX.1 i).measurable hA)).symm)
+    (fun B hB ↦ (hX.setIntegral_eq hjk ((hi.prodMk (hX.1 j).measurable) hB)).symm)
+
+/-- **Stebegg's Conjecture 5.4 (2014)**, the entry MF-OP-055 of the MathFinLib catalogue. -/
+theorem stebegg_conjecture
+    -- a martingale `X` on `[0, T]` on a filtered probability space, and `0 < t₁ < T`
+    {Ω : Type*} {m0 : MeasurableSpace Ω} {P : Measure Ω} [IsProbabilityMeasure P]
+    {t₁ T : ℝ} (h0 : 0 < t₁) (h1 : t₁ < T)
+    {ℱ : Filtration (Icc (0 : ℝ) T) m0} {X : Icc (0 : ℝ) T → Ω → ℝ} (hX : Martingale X ℱ P)
+    -- a convex function `φ`
+    {φ : ℝ → ℝ} (hφ : ConvexOn ℝ univ φ)
+    -- a law `π` of a one-step martingale with the laws of `X t₁` and `X T` ...
+    {π : Measure (ℝ × ℝ)}
+    (_hπ : IsMartingaleLaw (P.map (X ⟨t₁, h0.le, h1.le⟩)) (P.map (X ⟨T, (h0.trans h1).le, le_rfl⟩)) π)
+    -- ... that maximises the mean of `φ (t₁ y + (T - t₁) z)` among all such laws
+    (hmax : ∀ π', IsMartingaleLaw (P.map (X ⟨t₁, h0.le, h1.le⟩)) (P.map (X ⟨T, (h0.trans h1).le, le_rfl⟩)) π' →
+      expect π' (fun p ↦ φ (t₁ * p.1 + (T - t₁) * p.2)) ≤ expect π (fun p ↦ φ (t₁ * p.1 + (T - t₁) * p.2)))
+    -- an earlier date `t`
+    {t : ℝ} (ht0 : 0 ≤ t) (ht : t ≤ t₁) :
+    expect P (fun ω ↦ φ (t₁ * X ⟨t, ht0, ht.trans h1.le⟩ ω + (T - t₁) * X ⟨T, (h0.trans h1).le, le_rfl⟩ ω)) ≤
+      expect π (fun p ↦ φ (t₁ * p.1 + (T - t₁) * p.2)) := by
+  obtain ⟨π', hπ', h⟩ := exists_martingaleLaw hX (i := ⟨t, ht0, ht.trans h1.le⟩) (j := ⟨t₁, h0.le, h1.le⟩)
+    (k := ⟨T, (h0.trans h1).le, le_rfl⟩) ht h1.le
+  exact (h φ hφ t₁ (T - t₁) h0.le (sub_nonneg.2 h1.le)).trans (hmax π' hπ')
+
+end AsianTwoDates

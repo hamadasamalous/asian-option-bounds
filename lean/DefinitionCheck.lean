@@ -1,6 +1,7 @@
 import AsianHedge
 import LowestPrice
 import Models
+import TwoDates
 
 /-!
 Check of the definitions.  No output means that every example below was accepted.
@@ -12,6 +13,8 @@ Check of the definitions.  No output means that every example below was accepted
 8, 9.  `Mart` says "mean over a martingale with finitely many values": one date and two dates written out.
 10.    The lists of dates, weights and quoted prices in `highest_price`, written out for an example.
 11.    `highest_price` for one averaging date before each of two maturities, in plain sums.
+12.    `expect` is the usual mean of an integrable function, and the integral in `[0, ∞]` of one that is `≥ 0`.
+13.    `IsMartingaleLaw`: the law of `(Y, Z)` has the property exactly if `E[Z | Y] = Y` almost surely.
 -/
 
 open AsianHedge Set
@@ -162,3 +165,60 @@ example (w₁ w₂ u : ℝ) (h₁ : 0 ≤ w₁) (h₂ : 0 ≤ w₂) (E : (List �
       simp [weights, dot]
     · obtain ⟨a, b, rfl⟩ := List.length_eq_two.1 hp
       simp [sums, dot]
+
+section TwoDates
+
+open AsianTwoDates MeasureTheory ProbabilityTheory
+open scoped ENNReal
+
+-- 12: `expect` is the usual integral of an integrable function, and the integral in `[0, ∞]` of a
+-- function that is `≥ 0`
+example {Ω : Type*} [MeasurableSpace Ω] (P : Measure Ω) (f : Ω → ℝ) (hf : Integrable f P) :
+    expect P f = ((∫ ω, f ω ∂P : ℝ) : EReal) := expect_eq_integral hf
+example {Ω : Type*} [MeasurableSpace Ω] (P : Measure Ω) (f : Ω → ℝ) (hf : ∀ ω, 0 ≤ f ω) :
+    expect P f = ((∫⁻ ω, ENNReal.ofReal (f ω) ∂P : ℝ≥0∞) : EReal) := by
+  have h : ∀ ω, ENNReal.ofReal (-f ω) = 0 := fun ω ↦ ENNReal.ofReal_eq_zero.2 (neg_nonpos.2 (hf ω))
+  simp [expect, h]
+
+/-- A conditional mean is determined by its integrals over the events of the σ-algebra. -/
+theorem condExp_iff {Ω : Type*} {m m0 : MeasurableSpace Ω} {Q : Measure Ω} [IsProbabilityMeasure Q]
+    (hm : m ≤ m0) {f g : Ω → ℝ} (hf : Integrable f Q) (hg : Integrable g Q) (hgm : StronglyMeasurable[m] g) :
+    Q[f | m] =ᵐ[Q] g ↔ ∀ s, MeasurableSet[m] s → ∫ x in s, g x ∂Q = ∫ x in s, f x ∂Q := by
+  constructor
+  · intro h s hs
+    rw [← setIntegral_condExp hm hf hs]
+    exact setIntegral_congr_ae (hm _ hs) (h.symm.mono fun x hx _ ↦ hx)
+  · intro h
+    exact (ae_eq_condExp_of_forall_setIntegral_eq hm hf (fun _ _ _ ↦ hg.integrableOn)
+      (fun s hs _ ↦ h s hs) hgm.aestronglyMeasurable).symm
+
+-- 13: for integrable `Y` and `Z` the law of `(Y, Z)` is the law of a one-step martingale exactly if
+-- `E[Z | Y] = Y` almost surely
+example {Ω : Type*} [MeasurableSpace Ω] {P : Measure Ω} [IsProbabilityMeasure P] {Y Z : Ω → ℝ}
+    (hY : Measurable Y) (hZ : Measurable Z) (hYi : Integrable Y P) (hZi : Integrable Z P) :
+    IsMartingaleLaw (P.map Y) (P.map Z) (P.map fun ω ↦ (Y ω, Z ω)) ↔
+      P[Z | MeasurableSpace.comap Y inferInstance] =ᵐ[P] Y := by
+  have hV : Measurable fun ω ↦ (Y ω, Z ω) := hY.prodMk hZ
+  have hprob : IsProbabilityMeasure (P.map fun ω ↦ (Y ω, Z ω)) :=
+    (Measure.isProbabilityMeasure_map_iff hV.aemeasurable).2 inferInstance
+  have i1 : Integrable (Prod.fst : ℝ × ℝ → ℝ) (P.map fun ω ↦ (Y ω, Z ω)) :=
+    (integrable_map_measure measurable_fst.aestronglyMeasurable hV.aemeasurable).2 hYi
+  have i2 : Integrable (Prod.snd : ℝ × ℝ → ℝ) (P.map fun ω ↦ (Y ω, Z ω)) :=
+    (integrable_map_measure measurable_snd.aestronglyMeasurable hV.aemeasurable).2 hZi
+  have e : ∀ (A : Set ℝ), MeasurableSet A → ∀ g : ℝ × ℝ → ℝ, Measurable g →
+      ∫ p in Prod.fst ⁻¹' A, g p ∂(P.map fun ω ↦ (Y ω, Z ω)) = ∫ ω in Y ⁻¹' A, g (Y ω, Z ω) ∂P := by
+    intro A hA g hg
+    exact setIntegral_map (measurable_fst hA) hg.aestronglyMeasurable hV.aemeasurable
+  rw [condExp_iff hY.comap_le hZi hYi (comap_measurable Y).stronglyMeasurable]
+  constructor
+  · rintro ⟨-, -, h⟩ _ ⟨A, hA, rfl⟩
+    have := (condExp_iff measurable_fst.comap_le i2 i1 (comap_measurable _).stronglyMeasurable).1 h _ ⟨A, hA, rfl⟩
+    rwa [e A hA _ measurable_fst, e A hA _ measurable_snd] at this
+  · intro h
+    refine ⟨Measure.map_map measurable_fst hV, Measure.map_map measurable_snd hV, ?_⟩
+    refine (condExp_iff measurable_fst.comap_le i2 i1 (comap_measurable _).stronglyMeasurable).2 ?_
+    rintro _ ⟨A, hA, rfl⟩
+    rw [e A hA _ measurable_fst, e A hA _ measurable_snd]
+    exact h _ ⟨A, hA, rfl⟩
+
+end TwoDates
