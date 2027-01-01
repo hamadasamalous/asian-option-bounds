@@ -5,6 +5,8 @@ Lean files and scripts for the preprint of the same name by Hamada Samalous (Dec
 The author set the questions, directed the work and takes full responsibility for the content. He used
 Claude (Anthropic) to search the literature and to develop the proofs, the code and the text.
 
+- `asian_option_bounds_paper.pdf`: the paper, a preprint that has not been peer reviewed. The MIT licence in this
+  repository covers the code only; the paper is (c) 2026 Hamada Samalous, all rights reserved.
 - `lean/AsianHedge.lean`, hedging, highest price: Theorem 2 of the paper (`asian_iff_simple`), its extension
   to payoffs that also depend on the last price (`asian_iff_simple_general`), examples showing that convexity
   and weights >= 0 are needed, and a bound on expected payoffs in finitely branching models
